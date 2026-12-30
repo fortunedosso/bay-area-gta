@@ -25,7 +25,15 @@ AI excels at compressing the technical grunt work—extruding real streets, wiri
 - **On foot:** `WASD` / Arrows or Left Stick to move · `Shift` or `A` to sprint · Mouse drag / Right Stick to look · `F`/`E` or `Y` to enter the car
 - **Driving:** `WASD` / Arrows or `RT`/`LT` + Left Stick · `Space` or `A`/`RB` to drift/handbrake · `F`/`E` or `Y` to exit (below 15 mph)
 
+
 ## Run Locally
 ```bash
 npm install
 npm run dev
+```
+
+
+## Data Sources & Open Source Credits
+- **Map geometry:** Building footprints and road networks © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, licensed under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/), fetched via the [Overpass API](https://overpass-api.de/).
+- **Elevation data:** Terrain heightmap sourced from the [U.S. Geological Survey (USGS) 3D Elevation Program (3DEP)](https://www.usgs.gov/3d-elevation-program) (public domain).
+- **3D engine & tooling:** Built with [Three.js](https://threejs.org/) (MIT), [Vite](https://vite.dev/) (MIT), and [TypeScript](https://www.typescriptlang.org/) (Apache-2.0).
