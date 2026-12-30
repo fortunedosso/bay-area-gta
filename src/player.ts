@@ -100,8 +100,8 @@ function substep(
   player.y = getElevation(player.x, player.z)
 }
 
-/** Treats the car as a box and moves the player out through its nearest side. */
-function pushOutOfCar(player: PlayerState, car: VehiclePose): void {
+/** Treats the car as a box and moves the person out through its nearest side. */
+export function pushOutOfCar(player: GroundPoint, car: VehiclePose): void {
   const forward = vehicleForward(car)
   const right = { x: -forward.z, z: forward.x }
   const dx = player.x - car.x
@@ -127,6 +127,7 @@ const PANTS = 0x2c2f3a
 
 const HIP_HEIGHT = 0.84
 const SHOULDER_HEIGHT = 1.38
+const RIGHT_ARM = 3
 
 interface Limb {
   x: number
@@ -150,8 +151,12 @@ const MAX_SWING = 0.85
 
 export interface PlayerMesh {
   object: THREE.Object3D
-  /** Copies the simulation state onto the meshes. */
-  sync(player: PlayerState): void
+  /** Follows the right hand. Whatever is added here is held by the player. */
+  rightHand: THREE.Object3D
+  /** Recolors the torso but not the sleeves. Without a color, it gets its own jacket back. */
+  setTorsoColor(color?: number): void
+  /** Copies the simulation state onto the meshes. An arm angle replaces the right arm's swing. */
+  sync(player: PlayerState, rightArmAngle?: number): void
 }
 
 /** A low-poly person in two draw calls: the body, and four instanced limbs. */
@@ -163,15 +168,25 @@ export function createPlayerMesh(): PlayerMesh {
   const limbs = new THREE.InstancedMesh(limbGeometry, new THREE.MeshLambertMaterial(), LIMBS.length)
   limbs.frustumCulled = false
   LIMBS.forEach(({ color }, i) => limbs.setColorAt(i, new THREE.Color(color)))
+  const { geometry: bodyGeometry, torsoVertices } = createBodyGeometry()
+  const rightHand = new THREE.Group()
   object.add(
-    new THREE.Mesh(createBodyGeometry(), new THREE.MeshLambertMaterial({ vertexColors: true })),
+    new THREE.Mesh(bodyGeometry, new THREE.MeshLambertMaterial({ vertexColors: true })),
     limbs,
+    rightHand,
   )
   const pivot = new THREE.Object3D()
 
   return {
     object,
-    sync(player) {
+    rightHand,
+    setTorsoColor(color = JACKET) {
+      const { r, g, b } = new THREE.Color(color)
+      const colors = bodyGeometry.getAttribute('color')
+      for (let i = 0; i < torsoVertices; i++) colors.setXYZ(i, r, g, b)
+      colors.needsUpdate = true
+    },
+    sync(player, rightArmAngle) {
       object.position.set(player.x, player.y + ROAD_Y, player.z)
       object.rotation.y = -player.heading
 
@@ -179,21 +194,32 @@ export function createPlayerMesh(): PlayerMesh {
       const reach = Math.sin(player.stride) * Math.min(speed * SWING_PER_SPEED, MAX_SWING)
       LIMBS.forEach(({ x, y, length, thickness, swing }, i) => {
         pivot.position.set(x, y, 0)
-        pivot.rotation.x = reach * swing
+        const angle = i === RIGHT_ARM ? (rightArmAngle ?? reach * swing) : reach * swing
+        pivot.rotation.x = angle
         pivot.scale.set(thickness, length, thickness)
         pivot.updateMatrix()
         limbs.setMatrixAt(i, pivot.matrix)
+        if (i === RIGHT_ARM) {
+          rightHand.position.set(x, y - Math.cos(angle) * length, -Math.sin(angle) * length)
+          rightHand.rotation.x = angle
+        }
       })
       limbs.instanceMatrix.needsUpdate = true
     },
   }
 }
 
-/** The player faces -z and stands on y = 0. */
-function createBodyGeometry(): THREE.BufferGeometry {
-  return mergeAndDispose([
-    paint(new THREE.CapsuleGeometry(0.21, 0.34, 3, 8).scale(1, 1, 0.75).translate(0, 1.13, 0), JACKET),
+/** The player faces -z and stands on y = 0. The torso's vertices come first. */
+function createBodyGeometry(): { geometry: THREE.BufferGeometry; torsoVertices: number } {
+  const torso = paint(
+    new THREE.CapsuleGeometry(0.21, 0.34, 3, 8).scale(1, 1, 0.75).translate(0, 1.13, 0),
+    JACKET,
+  )
+  const torsoVertices = torso.getAttribute('position').count
+  const geometry = mergeAndDispose([
+    torso,
     paint(new THREE.IcosahedronGeometry(0.15, 1).translate(0, 1.62, 0), SKIN),
     paint(new THREE.IcosahedronGeometry(0.16, 1).scale(1, 0.8, 1).translate(0, 1.68, 0.035), HAIR),
   ])
+  return { geometry, torsoVertices }
 }

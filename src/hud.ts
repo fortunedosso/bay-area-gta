@@ -1,4 +1,5 @@
 import type { CityData } from './cityBuilder.ts'
+import { eventBus } from './events.ts'
 import type { GroundPoint } from './geo.ts'
 import { CHECKPOINTS, nextCheckpoint, RACE_SECONDS, type RaceState } from './race.ts'
 import type { Session } from './session.ts'
@@ -6,6 +7,8 @@ import { forwardSpeed, MPH_PER_METER_PER_SECOND, vehicleForward, type VehiclePos
 
 /** Seconds left at which the clock turns red. */
 const LOW_TIME = 10
+const DIALOGUE_SECONDS = 6
+const MAX_DIALOGUE_LINES = 3
 
 /** Side of the square map, in CSS pixels. */
 const MAP_SIZE = 180
@@ -22,8 +25,11 @@ const MAP_COLORS = {
 }
 
 export interface Hud {
-  /** The race clock and checkpoints only show while a race is given. */
-  update(session: Session, race: RaceState | undefined): void
+  /**
+   * The race clock and checkpoints only show while a race is given. The corner prompt is the
+   * session's own unless another one is given.
+   */
+  update(session: Session, race: RaceState | undefined, promptText?: string): void
 }
 
 /** Speedometer, mini-map, corner prompt and optional race clock, drawn over the 3D view. */
@@ -34,22 +40,37 @@ export function createHud(city: CityData): Hud {
   const message = addText(root, 'hud-message')
   const speed = addText(root, 'hud-speed')
   const prompt = addText(root, 'hud-prompt')
+  showDialogue(addText(root, 'hud-dialogue'))
   const miniMap = createMiniMap(city)
   root.append(miniMap.canvas)
   document.body.append(root)
 
   return {
-    update(session, race) {
+    update(session, race, promptText = session.prompt) {
       const { mode, vehicle, player } = session
       const mph = Math.round(Math.abs(forwardSpeed(vehicle)) * MPH_PER_METER_PER_SECOND)
       setText(speed, mode === 'driving' ? `${mph} MPH` : '')
-      setText(prompt, session.prompt)
+      setText(prompt, promptText)
       setText(clock, race ? race.timeLeft.toFixed(1) : '')
       setText(message, race ? raceMessage(race) : '')
       if (race) clock.classList.toggle('low', race.timeLeft < LOW_TIME && race.phase !== 'finished')
       miniMap.draw(vehicle, mode === 'onFoot' ? player : undefined, race && nextCheckpoint(race))
     },
   }
+}
+
+/** Adds each spoken line for a few seconds, so people talking at once can all be read. */
+function showDialogue(container: HTMLElement): void {
+  container.setAttribute('role', 'log')
+  eventBus.on('dialogue:show', ({ speaker, text }) => {
+    const line = document.createElement('p')
+    const name = document.createElement('b')
+    name.textContent = `${speaker}: `
+    line.append(name, text)
+    container.append(line)
+    if (container.childElementCount > MAX_DIALOGUE_LINES) container.firstElementChild?.remove()
+    window.setTimeout(() => line.remove(), DIALOGUE_SECONDS * 1000)
+  })
 }
 
 function raceMessage(race: RaceState): string {

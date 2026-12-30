@@ -2,15 +2,32 @@ import type { CameraInput } from './chaseCamera.ts'
 import type { WalkControls } from './player.ts'
 import type { VehicleControls } from './vehicle.ts'
 
+/** Raw pointing, for choosing a direction. Positive is right and down. */
+export interface AimInput {
+  /** Right stick, -1 to 1. */
+  stickX: number
+  stickY: number
+  /** Mouse travel since the last frame, in pixels. */
+  mouseX: number
+  mouseY: number
+}
+
 /** Everything the user is asking for. The same keys and sticks drive the car and the player. */
 export interface GameInput {
   drive: VehicleControls
   walk: WalkControls
   camera: CameraInput
-  /** Enter or leave the car. True only on the frame the button goes down. */
+  aim: AimInput
+  /** True for as long as the weapon wheel button is held. */
+  weaponWheel: boolean
+  // The rest are true only on the frame the button goes down.
+  /** Use what is close by: pick up, buy, or enter or leave the car. */
   interact: boolean
-  /** True only on the frame the reset button goes down. */
   reset: boolean
+  attack: boolean
+  inventory: boolean
+  /** Accept the choice in an open menu. */
+  confirm: boolean
 }
 
 export interface GameInputSource {
@@ -21,8 +38,13 @@ export interface GameInputSource {
 /** What one device is doing right now. */
 interface DeviceInput extends VehicleControls, WalkControls {
   look: number
+  lookDown: number
   interact: boolean
   reset: boolean
+  attack: boolean
+  inventory: boolean
+  confirm: boolean
+  weaponWheel: boolean
 }
 
 const STICK_DEADZONE = 0.12
@@ -32,11 +54,16 @@ const STICK_CURVE = 1.6
 const TRIGGER_DEADZONE = 0.04
 
 /** Standard gamepad mapping, using the Xbox names. */
-const BUTTON = { A: 0, Y: 3, RB: 5, LT: 6, RT: 7, view: 8 }
-const AXIS = { leftX: 0, leftY: 1, rightX: 2 }
+const BUTTON = { A: 0, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, view: 8, dpadDown: 13 }
+const AXIS = { leftX: 0, leftY: 1, rightX: 2, rightY: 3 }
+/** How far the right trigger has to be pulled to attack. */
+const ATTACK_PULL = 0.5
 
 /** Camera turn per pixel of mouse drag, in radians. */
 const DRAG_SENSITIVITY = 0.005
+/** A left press is a click up to this much travel (pixels) and time (ms). Beyond it, it is a drag. */
+const CLICK_TRAVEL = 6
+const CLICK_TIME = 250
 
 const KEYS = {
   throttle: ['KeyW', 'ArrowUp'],
@@ -47,6 +74,9 @@ const KEYS = {
   sprint: ['ShiftLeft', 'ShiftRight'],
   interact: ['KeyF', 'KeyE'],
   reset: ['KeyR'],
+  inventory: ['KeyI'],
+  confirm: ['Enter'],
+  weaponWheel: ['KeyQ'],
 }
 const GAME_KEYS = new Set(Object.values(KEYS).flat())
 
@@ -59,26 +89,31 @@ const IDLE: DeviceInput = {
   moveForward: 0,
   sprint: false,
   look: 0,
+  lookDown: 0,
   interact: false,
   reset: false,
+  attack: false,
+  inventory: false,
+  confirm: false,
+  weaponWheel: false,
 }
 
 export function createGameInput(): GameInputSource {
   const readKeyboard = trackKeyboard()
-  const readDrag = trackDrag()
-  let interactWasDown = false
-  let resetWasDown = false
+  const readPointer = trackPointer()
+  const interactPressed = detectPress()
+  const resetPressed = detectPress()
+  const attackPressed = detectPress()
+  const inventoryPressed = detectPress()
+  const confirmPressed = detectPress()
 
   return {
     poll() {
       const keyboard = readKeyboard()
       const gamepad = readGamepad()
-      const interactDown = keyboard.interact || gamepad.interact
-      const resetDown = keyboard.reset || gamepad.reset
-      const interact = interactDown && !interactWasDown
-      const reset = resetDown && !resetWasDown
-      interactWasDown = interactDown
-      resetWasDown = resetDown
+      const pointer = readPointer()
+      const interact = interactPressed(keyboard.interact || gamepad.interact)
+      const attack = attackPressed(gamepad.attack)
 
       // The stronger request wins on each control, so an idle device never cancels an active one.
       return {
@@ -93,11 +128,31 @@ export function createGameInput(): GameInputSource {
           moveForward: stronger(keyboard.moveForward, gamepad.moveForward),
           sprint: keyboard.sprint || gamepad.sprint,
         },
-        camera: { look: gamepad.look, drag: readDrag() * DRAG_SENSITIVITY },
-        interact,
-        reset,
+        camera: { look: gamepad.look, drag: pointer.drag * DRAG_SENSITIVITY },
+        aim: {
+          stickX: gamepad.look,
+          stickY: gamepad.lookDown,
+          mouseX: pointer.moveX,
+          mouseY: pointer.moveY,
+        },
+        weaponWheel: keyboard.weaponWheel || gamepad.weaponWheel,
+        interact: interact || pointer.clickedPrompt,
+        reset: resetPressed(keyboard.reset || gamepad.reset),
+        attack: attack || pointer.clickedWorld,
+        inventory: inventoryPressed(keyboard.inventory || gamepad.inventory),
+        confirm: confirmPressed(keyboard.confirm || gamepad.confirm),
       }
     },
+  }
+}
+
+/** The returned function is told whether a button is down, and is true only when it goes down. */
+function detectPress(): (down: boolean) => boolean {
+  let wasDown = false
+  return (down) => {
+    const pressed = down && !wasDown
+    wasDown = down
+    return pressed
   }
 }
 
@@ -146,26 +201,65 @@ function trackKeyboard(): () => DeviceInput {
     moveForward: Number(isHeld(KEYS.throttle)) - Number(isHeld(KEYS.brake)),
     sprint: isHeld(KEYS.sprint),
     look: 0,
+    lookDown: 0,
     interact: isHeld(KEYS.interact),
     reset: isHeld(KEYS.reset),
+    attack: false,
+    inventory: isHeld(KEYS.inventory),
+    confirm: isHeld(KEYS.confirm),
+    weaponWheel: isHeld(KEYS.weaponWheel),
   })
 }
 
-/** Adds up horizontal mouse drags. The returned function gives the pixels since its last call. */
-function trackDrag(): () => number {
-  let pixels = 0
+/** Pointer activity since the last frame. */
+interface PointerActivity {
+  /** Horizontal pixels moved with the left button down. */
+  drag: number
+  moveX: number
+  moveY: number
+  /** A left click on the 3D view, rather than on a menu. */
+  clickedWorld: boolean
+  /** A left click on the corner prompt, which stands in for the interact button. */
+  clickedPrompt: boolean
+}
+
+/** Adds up what the mouse does. The returned function gives the total since its last call. */
+function trackPointer(): () => PointerActivity {
+  const idle: PointerActivity = {
+    drag: 0,
+    moveX: 0,
+    moveY: 0,
+    clickedWorld: false,
+    clickedPrompt: false,
+  }
+  let activity = { ...idle }
   let lastX = 0
+  let pressTime = -Infinity
+  let pressTravel = 0
+
   window.addEventListener('pointerdown', (event) => {
     lastX = event.clientX
+    if (event.button !== 0) return
+    pressTime = event.timeStamp
+    pressTravel = 0
   })
   window.addEventListener('pointermove', (event) => {
-    if (event.buttons & 1) pixels += event.clientX - lastX
+    if (event.buttons & 1) activity.drag += event.clientX - lastX
     lastX = event.clientX
+    activity.moveX += event.movementX
+    activity.moveY += event.movementY
+    pressTravel += Math.hypot(event.movementX, event.movementY)
+  })
+  window.addEventListener('pointerup', (event) => {
+    if (event.button !== 0 || !(event.target instanceof Element)) return
+    if (event.timeStamp - pressTime > CLICK_TIME || pressTravel > CLICK_TRAVEL) return
+    if (event.target.closest('.hud-prompt')) activity.clickedPrompt = true
+    else if (event.target instanceof HTMLCanvasElement) activity.clickedWorld = true
   })
   return () => {
-    const dragged = pixels
-    pixels = 0
-    return dragged
+    const latest = activity
+    activity = { ...idle }
+    return latest
   }
 }
 
@@ -183,8 +277,13 @@ function readGamepad(): DeviceInput {
     moveForward: -stickValue(pad.axes[AXIS.leftY]),
     sprint: pad.buttons[BUTTON.A].pressed,
     look: stickValue(pad.axes[AXIS.rightX]),
+    lookDown: stickValue(pad.axes[AXIS.rightY]),
     interact: pad.buttons[BUTTON.Y].pressed,
     reset: pad.buttons[BUTTON.view].pressed,
+    attack: pad.buttons[BUTTON.RT].value > ATTACK_PULL,
+    inventory: pad.buttons[BUTTON.dpadDown].pressed,
+    confirm: pad.buttons[BUTTON.A].pressed,
+    weaponWheel: pad.buttons[BUTTON.LB].pressed,
   }
 }
 

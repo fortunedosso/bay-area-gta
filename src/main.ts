@@ -5,12 +5,22 @@ import { createChaseCamera } from './chaseCamera.ts'
 import { createCityGroup, loadCityData, type CityData } from './cityBuilder.ts'
 import { createBuildingCollider } from './collision.ts'
 import { loadElevation } from './elevation.ts'
+import { eventBus } from './events.ts'
 import { createHud } from './hud.ts'
 import { createGameInput, showGamepadBadge } from './input.ts'
+import {
+  createInventory,
+  createInventoryPanel,
+  createWorldDrops,
+  PATAGONIA_GREEN,
+  type Interaction,
+} from './inventory.ts'
+import { createNpcSystem } from './npc.ts'
 import { createPlayerMesh } from './player.ts'
 import { createRaceMode } from './race.ts'
 import { createSession } from './session.ts'
 import { createTerrainMesh } from './terrain.ts'
+import { createWeapons } from './weapons.ts'
 
 /** Warm sunset haze. The fog shares it, so distant buildings melt into the sky. */
 const HAZE_COLOR = 0xe6c3a3
@@ -76,7 +86,8 @@ try {
 /** Puts the player, the car and the HUD in the world and returns their per-frame update. */
 function startGame(cityData: CityData): (dt: number) => void {
   const input = createGameInput()
-  const session = createSession(createBuildingCollider(cityData.buildings))
+  const collider = createBuildingCollider(cityData.buildings)
+  const session = createSession(collider)
   const { vehicle, player } = session
   const car = createCarMesh()
   const person = createPlayerMesh()
@@ -84,11 +95,50 @@ function startGame(cityData: CityData): (dt: number) => void {
   const hud = createHud(cityData)
   // Parked for now: call race.start() from a street trigger to begin the checkpoint race.
   const race = createRaceMode(scene)
-  scene.add(car.object, person.object)
+  const inventory = createInventory()
+  const inventoryPanel = createInventoryPanel(inventory)
+  const drops = createWorldDrops(scene)
+  const weapons = createWeapons(person.rightHand)
+  const npcs = createNpcSystem(collider, inventory, player)
+  eventBus.on('clothing:equipped', ({ item }) => {
+    person.setTorsoColor(item === 'patagonia_vest' ? PATAGONIA_GREEN : undefined)
+  })
+  scene.add(car.object, person.object, npcs.object)
   chaseCamera.snap(player, session.mode)
 
-  return (dt) => {
+  /** What the interact button does instead of using the car, if that is closer than the car. */
+  const findInteraction = (): Interaction | undefined => {
+    if (session.mode !== 'onFoot') return undefined
+    let closest: Interaction | undefined
+    let distance = Math.hypot(player.x - vehicle.x, player.z - vehicle.z)
+    for (const option of [drops.interaction(player), npcs.interaction(player)]) {
+      if (!option || option.distance >= distance) continue
+      closest = option
+      distance = option.distance
+    }
+    return closest
+  }
+
+  return (frameTime) => {
     const request = input.poll()
+    const wasOnFoot = session.mode === 'onFoot'
+    if (request.inventory && wasOnFoot && !weapons.wheelOpen) inventoryPanel.toggle()
+    if (request.confirm && inventoryPanel.open) inventory.toggleVest()
+
+    const strike = weapons.update(request, wasOnFoot && !inventoryPanel.open, frameTime)
+    if (strike) npcs.strike(player, strike)
+    const dt = frameTime * weapons.timeScale
+    if (weapons.wheelOpen) {
+      // The mouse and the right stick are aiming at the wheel.
+      request.camera = { look: 0, drag: 0 }
+      request.interact = false
+    }
+    const interaction = request.interact ? findInteraction() : undefined
+    if (interaction) {
+      interaction.run()
+      request.interact = false
+    }
+
     if (request.reset) {
       session.reset()
       race.restart()
@@ -97,12 +147,17 @@ function startGame(cityData: CityData): (dt: number) => void {
     race.update(vehicle, dt)
 
     const driving = session.mode === 'driving'
+    if (driving) inventoryPanel.close()
+    npcs.update(player, vehicle, driving, dt)
+    drops.update(dt)
+
     const target = driving ? vehicle : player
     if (request.reset) chaseCamera.snap(target, session.mode)
-    chaseCamera.update(target, session.mode, request.camera, dt)
+    chaseCamera.update(target, session.mode, request.camera, frameTime)
     car.sync(vehicle)
     person.object.visible = !driving
-    person.sync(player)
-    hud.update(session, race.state)
+    person.sync(player, weapons.armAngle)
+    inventoryPanel.update()
+    hud.update(session, race.state, findInteraction()?.prompt)
   }
 }
