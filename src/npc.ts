@@ -30,6 +30,9 @@ export interface Npc extends RoundBody {
   /** Its part in the scenario is done, so it never repeats. */
   hasReacted: boolean
   attackCooldown: number
+  /** Seconds left of staring at an accident. */
+  lookTime: number
+  readonly lookAt: GroundPoint
   /** 1 right after being hit, fading to 0. */
   flash: number
   /** 1 at the peak of a shove, fading to 0. */
@@ -65,6 +68,10 @@ const SHOVE_COOLDOWN = 1.2
 const SHOVE_SPEED = 6
 /** Cosine of the widest angle from the player's facing at which a strike still lands. */
 const STRIKE_MIN_COS = Math.cos(THREE.MathUtils.degToRad(70))
+
+/** How close an accident has to be to turn heads, and for how many seconds. */
+const ACCIDENT_DISTANCE = 10
+const ACCIDENT_SECONDS = 2
 
 const REACTION_DISTANCE = 22
 const GIVE_UP_DISTANCE = 30
@@ -154,6 +161,16 @@ export function createNpcSystem(
     if (id !== target.id) return
     fightWon = true
     eventBus.emit('item:dropped', { item: 'patagonia_vest', amount: 1, x, z })
+  })
+  eventBus.on('npc:knocked_down', ({ x, z }) => {
+    for (const npc of npcs) {
+      if (npc.state !== 'idle' && npc.state !== 'wander') continue
+      if (Math.hypot(npc.x - x, npc.z - z) > ACCIDENT_DISTANCE) continue
+      enterIdle(npc)
+      npc.lookTime = ACCIDENT_SECONDS
+      npc.lookAt.x = x
+      npc.lookAt.z = z
+    }
   })
 
   return {
@@ -277,12 +294,14 @@ export function createNpcSystem(
   function act(npc: Npc, player: PlayerState, driving: boolean, distance: number, dt: number) {
     npc.timer = Math.max(0, npc.timer - dt)
     npc.attackCooldown = Math.max(0, npc.attackCooldown - dt)
+    npc.lookTime = Math.max(0, npc.lookTime - dt)
 
     switch (npc.state) {
       case 'idle': {
         steer(npc, npc, 0, dt)
         const attentive = npc.kind !== 'generic' && !driving && distance < ATTENTION_DISTANCE
-        if (attentive) face(npc, player, dt)
+        if (npc.lookTime > 0) face(npc, npc.lookAt, dt)
+        else if (attentive) face(npc, player, dt)
         else if (npc.timer === 0) startWandering(npc)
         break
       }
@@ -342,6 +361,8 @@ function createNpc(id: string, kind: NpcKind, name: string, { x, z }: GroundPoin
     health: HEALTH,
     hasReacted: false,
     attackCooldown: 0,
+    lookTime: 0,
+    lookAt: { x, z },
     flash: 0,
     lunge: 0,
     fall: 0,
@@ -527,7 +548,7 @@ function createNpcGeometry(kind: NpcKind): THREE.BufferGeometry {
   }
 }
 
-interface Outfit {
+export interface Outfit {
   torso: number
   sleeves: number
   pants: number
@@ -536,7 +557,7 @@ interface Outfit {
 
 const SKIN = 0xd9a07a
 
-function createPersonGeometry(
+export function createPersonGeometry(
   { torso, sleeves, pants, hair }: Outfit,
   extras: THREE.BufferGeometry[] = [],
 ): THREE.BufferGeometry {
@@ -552,7 +573,7 @@ function createPersonGeometry(
   ])
 }
 
-function block(
+export function block(
   color: number,
   width: number,
   height: number,

@@ -1,5 +1,6 @@
 import './style.css'
 import * as THREE from 'three'
+import { createAmbientSystem } from './ambient.ts'
 import { createCarMesh } from './carMesh.ts'
 import { createChaseCamera } from './chaseCamera.ts'
 import { createCityGroup, loadCityData, type CityData } from './cityBuilder.ts'
@@ -100,10 +101,11 @@ function startGame(cityData: CityData): (dt: number) => void {
   const drops = createWorldDrops(scene)
   const weapons = createWeapons(person.rightHand)
   const npcs = createNpcSystem(collider, inventory, player)
+  const ambient = createAmbientSystem(cityData.roads, collider, player)
   eventBus.on('clothing:equipped', ({ item }) => {
     person.setTorsoColor(item === 'patagonia_vest' ? PATAGONIA_GREEN : undefined)
   })
-  scene.add(car.object, person.object, npcs.object)
+  scene.add(car.object, person.object, npcs.object, ambient.object)
   chaseCamera.snap(player, session.mode)
 
   /** What the interact button does instead of using the car, if that is closer than the car. */
@@ -126,7 +128,10 @@ function startGame(cityData: CityData): (dt: number) => void {
     if (request.confirm && inventoryPanel.open) inventory.toggleVest()
 
     const strike = weapons.update(request, wasOnFoot && !inventoryPanel.open, frameTime)
-    if (strike) npcs.strike(player, strike)
+    if (strike) {
+      npcs.strike(player, strike)
+      ambient.strike(player, strike, weapons.equipped)
+    }
     const dt = frameTime * weapons.timeScale
     if (weapons.wheelOpen) {
       // The mouse and the right stick are aiming at the wheel.
@@ -149,6 +154,7 @@ function startGame(cityData: CityData): (dt: number) => void {
     const driving = session.mode === 'driving'
     if (driving) inventoryPanel.close()
     npcs.update(player, vehicle, driving, dt)
+    ambient.update(player, vehicle, driving, dt)
     drops.update(dt)
 
     const target = driving ? vehicle : player

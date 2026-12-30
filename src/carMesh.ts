@@ -65,7 +65,7 @@ export function createCarMesh(): CarMesh {
 }
 
 /** One cross-section of a hull: a trapezoid at a given distance along the car. */
-interface Station {
+export interface Station {
   z: number
   bottom: number
   top: number
@@ -126,7 +126,7 @@ function createWheelGeometry(): THREE.BufferGeometry {
 }
 
 /** Flat-shaded hull through a row of cross-sections, ordered front to back. */
-function loft(color: number, stations: Station[]): THREE.BufferGeometry {
+export function loft(color: number, stations: Station[]): THREE.BufferGeometry {
   const rings = stations.map(({ z, bottom, top, bottomHalfWidth, topHalfWidth }) => [
     [-bottomHalfWidth, bottom, z],
     [bottomHalfWidth, bottom, z],

@@ -10,6 +10,13 @@ export interface GameEvents {
   'item:picked': { item: ItemId; amount: number }
   'clothing:equipped': { slot: 'torso'; item: Torso }
   'dialogue:show': { speaker: string; text: string }
+  /** Somebody scared a Waymo from this position. The payload is reused, so copy what you keep. */
+  'waymo:harassed': { id: string; source: 'chaser' | 'bat' | 'car'; x: number; z: number }
+  /**
+   * `id` ran into `victim` here. They can be 'player-car' and 'player'. The payload is reused, so
+   * copy what you keep.
+   */
+  'npc:knocked_down': { id: string; victim: string; x: number; z: number }
 }
 
 type Handler<K extends keyof GameEvents> = (payload: GameEvents[K]) => void
@@ -28,6 +35,8 @@ export function createEventBus(): EventBus {
     'item:picked': new Set(),
     'clothing:equipped': new Set(),
     'dialogue:show': new Set(),
+    'waymo:harassed': new Set(),
+    'npc:knocked_down': new Set(),
   }
 
   return {
